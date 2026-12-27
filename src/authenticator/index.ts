@@ -3,9 +3,13 @@ import { config } from '../config';
 import Logger from '../components/logger';
 import { retry } from '../utils';
 
+const REFRESH_RETRY_DELAY_MS = 60 * 1000;
+
 export class FronteggAuthenticator {
   public accessToken: string = '';
+  // When the token should be refreshed, which is before it stops being valid
   private accessTokenExpiry = Date.now();
+  private accessTokenValidUntil = 0;
   private clientId: string = '';
   private apiKey: string = '';
   private refreshTimeout: NodeJS.Timeout | null = null;
@@ -50,6 +54,24 @@ export class FronteggAuthenticator {
     }
   }
 
+  private scheduleRefresh(delayMs: number) {
+    if (this.refreshTimeout !== null) {
+      clearTimeout(this.refreshTimeout);
+      this.refreshTimeout = null;
+    }
+    if (this.shuttingDown) {
+      return;
+    }
+
+    this.refreshTimeout = setTimeout(() => {
+      // Nothing awaits this call, so a rejection here would be unhandled and terminate the process
+      this.refreshAuthentication().catch(() => {
+        Logger.error(`Failed to refresh the authentication token, trying again in ${REFRESH_RETRY_DELAY_MS / 1000}s`);
+        this.scheduleRefresh(REFRESH_RETRY_DELAY_MS);
+      });
+    }, delayMs);
+  }
+
   private async authenticate(force = false) {
     if (this.accessToken !== '' && !force) {
       return;
@@ -70,8 +92,10 @@ export class FronteggAuthenticator {
         Logger.error(`Failed with status - ${axiosError.response?.status}`);
       }
 
-      this.accessToken = '';
       this.accessTokenExpiry = 0;
+      if (Date.now() >= this.accessTokenValidUntil) {
+        this.accessToken = '';
+      }
       throw new Error('Failed to authenticate with Frontegg');
     }
 
@@ -84,11 +108,8 @@ export class FronteggAuthenticator {
     // Next refresh is when we have only 20% of the sliding window remaining
     const nextRefresh = expiresIn * 1000 * 0.8;
     this.accessTokenExpiry = Date.now() + nextRefresh;
+    this.accessTokenValidUntil = Date.now() + expiresIn * 1000;
 
-    if (!this.shuttingDown) {
-      this.refreshTimeout = setTimeout(() => {
-        this.refreshAuthentication();
-      }, nextRefresh);
-    }
+    this.scheduleRefresh(nextRefresh);
   }
 }

@@ -94,6 +94,72 @@ describe('FronteggAuthenticator', () => {
     });
   });
 
+  describe('background refresh failure', () => {
+    const refreshDelay = expiresIn * 1000 * 0.8;
+    const retryDelay = 60 * 1000;
+    const unhandledRejection = jest.fn();
+
+    beforeEach(async () => {
+      unhandledRejection.mockClear();
+      process.on('unhandledRejection', unhandledRejection);
+      axiosMock.onPost(config.urls.authenticationService).replyOnce(200, { token: fakeToken, expiresIn });
+      await authenticator.init(clientId, apiKey);
+      axiosMock.onPost(config.urls.authenticationService).reply(401);
+    });
+
+    afterEach(() => {
+      process.off('unhandledRejection', unhandledRejection);
+    });
+
+    it('should not reject, and keep the token while it is still valid', async () => {
+      await jest.advanceTimersByTimeAsync(refreshDelay);
+      await new Promise((resolve) => jest.requireActual('timers').setImmediate(resolve));
+
+      expect(axiosMock.history.post.length).toBe(2);
+      expect(unhandledRejection).not.toHaveBeenCalled();
+      expect(authenticator.accessToken).toBe(fakeToken);
+    });
+
+    it('should clear the token once it is no longer valid', async () => {
+      await jest.advanceTimersByTimeAsync(expiresIn * 1000);
+
+      expect(authenticator.accessToken).toBe('');
+    });
+
+    it('should keep retrying until it succeeds, then return to the normal schedule', async () => {
+      await jest.advanceTimersByTimeAsync(refreshDelay + retryDelay);
+      expect(axiosMock.history.post.length).toBe(3);
+
+      axiosMock.onPost(config.urls.authenticationService).reply(200, { token: 'new-token', expiresIn });
+      await jest.advanceTimersByTimeAsync(retryDelay);
+      expect(authenticator.accessToken).toBe('new-token');
+      expect(axiosMock.history.post.length).toBe(4);
+
+      await jest.advanceTimersByTimeAsync(refreshDelay - 1);
+      expect(axiosMock.history.post.length).toBe(4);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(axiosMock.history.post.length).toBe(5);
+    });
+
+    it('should not leave a second refresh running after a manual refresh', async () => {
+      await jest.advanceTimersByTimeAsync(refreshDelay);
+      axiosMock.onPost(config.urls.authenticationService).reply(200, { token: 'new-token', expiresIn });
+      await authenticator.validateAuthentication();
+      expect(axiosMock.history.post.length).toBe(3);
+
+      await jest.advanceTimersByTimeAsync(retryDelay);
+      expect(axiosMock.history.post.length).toBe(3);
+    });
+
+    it('should stop retrying after shutdown', async () => {
+      await jest.advanceTimersByTimeAsync(refreshDelay);
+      await authenticator.shutdown();
+
+      await jest.advanceTimersByTimeAsync(retryDelay * 5);
+      expect(axiosMock.history.post.length).toBe(2);
+    });
+  });
+
   describe('validateAuthentication', () => {
     it('should refresh when token is empty', async () => {
       axiosMock.onPost(config.urls.authenticationService).reply(200, { token: fakeToken, expiresIn });
