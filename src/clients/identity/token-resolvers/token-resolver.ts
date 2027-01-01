@@ -1,9 +1,10 @@
-import { verify } from 'jsonwebtoken';
+import { JsonWebTokenError, verify } from 'jsonwebtoken';
 import Logger from '../../../components/logger';
 import {
   FailedToAuthenticateException,
   InsufficientPermissionException,
   InsufficientRoleException,
+  InvalidSignatureException,
   InvalidTokenTypeException,
 } from '../exceptions';
 import {
@@ -88,7 +89,7 @@ export abstract class TokenResolver<T extends IEntity> {
         const data: T = decoded;
         if (err) {
           Logger.error('Failed to verify jwt - ', err);
-          reject(new FailedToAuthenticateException());
+          reject(this.isInvalidSignature(err) ? new InvalidSignatureException() : new FailedToAuthenticateException());
           return;
         }
 
@@ -96,5 +97,9 @@ export abstract class TokenResolver<T extends IEntity> {
         return;
       });
     });
+  }
+
+  private isInvalidSignature(error: Error): boolean {
+    return error instanceof JsonWebTokenError && error.message === 'invalid signature';
   }
 }

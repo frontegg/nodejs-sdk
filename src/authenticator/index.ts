@@ -3,6 +3,8 @@ import { config } from '../config';
 import Logger from '../components/logger';
 import { retry } from '../utils';
 
+const REQUEST_TIMEOUT_MS = 10 * 1000;
+
 export class FronteggAuthenticator {
   public accessToken: string = '';
   private accessTokenExpiry = Date.now();
@@ -58,10 +60,14 @@ export class FronteggAuthenticator {
 
     let response: AxiosResponse<any>;
     try {
-      response = await axios.post(config.urls.authenticationService, {
-        clientId: this.clientId,
-        secret: this.apiKey,
-      });
+      response = await axios.post(
+        config.urls.authenticationService,
+        {
+          clientId: this.clientId,
+          secret: this.apiKey,
+        },
+        { timeout: REQUEST_TIMEOUT_MS },
+      );
     } catch (e) {
       Logger.error('Failed to authenticate with Frontegg');
 
