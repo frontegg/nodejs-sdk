@@ -2,6 +2,8 @@ import axios from 'axios';
 import MockAdapter from 'axios-mock-adapter';
 import { generateKeyPairSync } from 'crypto';
 import { sign } from 'jsonwebtoken';
+import Logger from '../../components/logger';
+import { FronteggContext } from '../../components/frontegg-context';
 import { config } from '../../config';
 import { IdentityClient } from './identity-client';
 import { AuthHeaderType, tokenTypes } from './types';
@@ -37,7 +39,10 @@ describe('Identity client public key refresh', () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     jest.spyOn(Math, 'random').mockReturnValue(1);
     axiosMock = new MockAdapter(axios);
-    axiosMock.onPost(config.urls.authenticationService).reply(200, { token: 'vendor-token', expiresIn: 3600 });
+    axiosMock.onPost(config.urls.authenticationService).reply(({ data }) => {
+      const hasCredentials = Boolean(JSON.parse(data).clientId);
+      return hasCredentials ? [200, { token: 'vendor-token', expiresIn: 3600 }] : [401];
+    });
     serveKey(oldKeyPair.publicKey);
     client = new IdentityClient({ FRONTEGG_CLIENT_ID: 'client-id', FRONTEGG_API_KEY: 'api-key' });
   });
@@ -68,6 +73,43 @@ describe('Identity client public key refresh', () => {
     await expect(client.validateIdentityOnToken(createToken(newKeyPair.privateKey))).resolves.toMatchObject({
       sub: 'user-id',
     });
+  });
+
+  it('should refresh the key when credentials are only given to the constructor', async () => {
+    jest.spyOn(FronteggContext, 'getContext').mockReturnValue({ FRONTEGG_CLIENT_ID: '', FRONTEGG_API_KEY: '' });
+    const { FRONTEGG_CLIENT_ID, FRONTEGG_API_KEY, ...otherVariables } = process.env;
+    jest.replaceProperty(process, 'env', otherVariables);
+    await replaceSigningKey();
+
+    await expect(client.validateIdentityOnToken(createToken(newKeyPair.privateKey))).resolves.toMatchObject({
+      sub: 'user-id',
+    });
+  });
+
+  it('should try to log in once per refresh during a login outage', async () => {
+    await replaceSigningKey();
+    const loginsBeforeOutage = axiosMock.history.post.length;
+    axiosMock.onPost(config.urls.authenticationService).reply(500);
+
+    await expect(validate(createToken(newKeyPair.privateKey))).rejects.toMatchObject({ statusCode: 401 });
+    expect(axiosMock.history.post.length).toEqual(loginsBeforeOutage + 1);
+  });
+
+  it('should retry the login while there is no key yet', async () => {
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+    axiosMock.onPost(config.urls.authenticationService).replyOnce(500);
+
+    await expect(validate(createToken(oldKeyPair.privateKey))).resolves.toMatchObject({ sub: 'user-id' });
+  });
+
+  it('should log a failed refresh once for all waiting requests', async () => {
+    await replaceSigningKey();
+    axiosMock.onGet(configurationUrl).reply(500);
+    const warn = jest.spyOn(Logger, 'warn');
+    const newToken = createToken(newKeyPair.privateKey);
+
+    await Promise.allSettled(Array.from({ length: 20 }, () => validate(newToken)));
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it('should fetch once per cooldown for concurrent tokens with bad signatures', async () => {
@@ -108,6 +150,7 @@ describe('Identity client public key refresh', () => {
     { name: '500', fail: () => axiosMock.onGet(configurationUrl).reply(500) },
     { name: 'a timeout', fail: () => axiosMock.onGet(configurationUrl).timeout() },
     { name: 'an empty key', fail: () => axiosMock.onGet(configurationUrl).reply(200, {}) },
+    { name: 'a malformed key', fail: () => serveKey('maintenance') },
   ])('should keep the last good key and back off when the refresh returns $name', async ({ fail }) => {
     await replaceSigningKey();
     fail();

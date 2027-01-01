@@ -3,7 +3,10 @@ import { config } from '../config';
 import Logger from '../components/logger';
 import { retry } from '../utils';
 
-const REQUEST_TIMEOUT_MS = 10 * 1000;
+export interface AuthenticatorOptions {
+  numberOfTries?: number;
+  requestTimeoutMs?: number;
+}
 
 export class FronteggAuthenticator {
   public accessToken: string = '';
@@ -12,6 +15,8 @@ export class FronteggAuthenticator {
   private apiKey: string = '';
   private refreshTimeout: NodeJS.Timeout | null = null;
   private shuttingDown: boolean = false;
+
+  constructor(private readonly options: AuthenticatorOptions = {}) {}
 
   public async init(clientId: string, apiKey: string) {
     this.clientId = clientId;
@@ -26,7 +31,7 @@ export class FronteggAuthenticator {
     }
 
     return retry(() => this.authenticate(), {
-      numberOfTries,
+      numberOfTries: this.options.numberOfTries ?? numberOfTries,
       secondsDelayRange: {
         min: 0.5,
         max: 5,
@@ -66,7 +71,7 @@ export class FronteggAuthenticator {
           clientId: this.clientId,
           secret: this.apiKey,
         },
-        { timeout: REQUEST_TIMEOUT_MS },
+        { timeout: this.options.requestTimeoutMs },
       );
     } catch (e) {
       Logger.error('Failed to authenticate with Frontegg');

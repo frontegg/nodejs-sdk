@@ -315,11 +315,11 @@ const identityClient = new IdentityClient({ FRONTEGG_CLIENT_ID: 'your-client-id'
 And use this client to validate
 
 ```javascript
-app.use('/protected', (req, res, next) => {
+app.use('/protected', async (req, res, next) => {
   const token = req.headers.authorization;
   let user: IUser;
   try {
-    user = identityClient.validateIdentityOnToken(token, { roles: ['admin'], permissions: ['read'] });
+    user = await identityClient.validateIdentityOnToken(token, { roles: ['admin'], permissions: ['read'] });
     req.user = user;
   } catch (e) {
     console.error(e);

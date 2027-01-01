@@ -33,7 +33,7 @@ export class IdentityClient {
 
   public constructor(context: IFronteggContext) {
     this.context = context;
-    this.publicKeyProvider = new PublicKeyProvider(() => this.fetchPublicKey());
+    this.publicKeyProvider = new PublicKeyProvider((isRefresh) => this.fetchPublicKey(isRefresh));
   }
 
   public async getPublicKey() {
@@ -75,7 +75,7 @@ export class IdentityClient {
         const res =  await tokenResolvers[i].validateToken(token, publicKey, options);
         return res
       }catch(e){
-        if(i === tokenResolvers.length - 1){
+        if (e instanceof InvalidSignatureException || i === tokenResolvers.length - 1) {
           throw e;
         }
       }
@@ -121,8 +121,11 @@ export class IdentityClient {
     return { publicKey, token };
   }
 
-  private async fetchPublicKey(): Promise<string> {
-    const authenticator = new FronteggAuthenticator();
+  private async fetchPublicKey(isRefresh: boolean): Promise<string> {
+    const authenticator = new FronteggAuthenticator({
+      numberOfTries: isRefresh ? 1 : undefined,
+      requestTimeoutMs: REQUEST_TIMEOUT_MS,
+    });
     Logger.info('going to authenticate');
     const { FRONTEGG_CLIENT_ID, FRONTEGG_API_KEY } = this.context;
     try {
