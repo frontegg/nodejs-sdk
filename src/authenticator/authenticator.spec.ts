@@ -130,6 +130,21 @@ describe('FronteggAuthenticator', () => {
     });
   });
 
+  describe('request timeout', () => {
+    it.each([
+      { name: 'no timeout by default', options: undefined, timeout: 0 },
+      { name: 'the given timeout', options: { requestTimeoutMs: 5000 }, timeout: 5000 },
+    ])('should log in with $name', async ({ options, timeout }) => {
+      axiosMock.onPost(config.urls.authenticationService).reply(200, { token: fakeToken, expiresIn });
+      const authenticatorWithOptions = new FronteggAuthenticator(options);
+
+      await authenticatorWithOptions.init(clientId, apiKey);
+      await authenticatorWithOptions.shutdown();
+
+      expect(axiosMock.history.post[0].timeout).toEqual(timeout);
+    });
+  });
+
   describe('shutdown', () => {
     it('should clear the refresh timeout', async () => {
       axiosMock.onPost(config.urls.authenticationService).reply(200, { token: fakeToken, expiresIn });

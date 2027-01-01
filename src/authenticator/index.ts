@@ -3,6 +3,11 @@ import { config } from '../config';
 import Logger from '../components/logger';
 import { retry } from '../utils';
 
+export interface AuthenticatorOptions {
+  numberOfTries?: number;
+  requestTimeoutMs?: number;
+}
+
 export class FronteggAuthenticator {
   public accessToken: string = '';
   private accessTokenExpiry = Date.now();
@@ -10,6 +15,8 @@ export class FronteggAuthenticator {
   private apiKey: string = '';
   private refreshTimeout: NodeJS.Timeout | null = null;
   private shuttingDown: boolean = false;
+
+  constructor(private readonly options: AuthenticatorOptions = {}) {}
 
   public async init(clientId: string, apiKey: string) {
     this.clientId = clientId;
@@ -24,7 +31,7 @@ export class FronteggAuthenticator {
     }
 
     return retry(() => this.authenticate(), {
-      numberOfTries,
+      numberOfTries: this.options.numberOfTries ?? numberOfTries,
       secondsDelayRange: {
         min: 0.5,
         max: 5,
@@ -58,10 +65,14 @@ export class FronteggAuthenticator {
 
     let response: AxiosResponse<any>;
     try {
-      response = await axios.post(config.urls.authenticationService, {
-        clientId: this.clientId,
-        secret: this.apiKey,
-      });
+      response = await axios.post(
+        config.urls.authenticationService,
+        {
+          clientId: this.clientId,
+          secret: this.apiKey,
+        },
+        { timeout: this.options.requestTimeoutMs },
+      );
     } catch (e) {
       Logger.error('Failed to authenticate with Frontegg');
 

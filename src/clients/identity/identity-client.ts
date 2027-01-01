@@ -11,10 +11,14 @@ import {
   TEntity,
 } from './types';
 import { accessTokenHeaderResolver, authorizationHeaderResolver, TokenResolver } from './token-resolvers';
-import { FailedToAuthenticateException } from './exceptions';
+import { FailedToAuthenticateException, InvalidSignatureException } from './exceptions';
+import { PublicKeyProvider } from './public-key-provider';
+import { IJsonWebKeySet, IPublicKey, selectPublicKeys } from './public-keys';
 import { IFronteggContext } from '../../components/frontegg-context/types';
 
 const tokenResolvers = [authorizationHeaderResolver, accessTokenHeaderResolver];
+const JWKS_PATH = '/resources/configurations/v1/.well-known/jwks.json';
+const REQUEST_TIMEOUT_MS = 10 * 1000;
 
 export class IdentityClient {
   public static getInstance() {
@@ -26,22 +30,18 @@ export class IdentityClient {
   }
 
   private static instance: IdentityClient;
-  private publicKey: string;
+  private readonly publicKeyProvider: PublicKeyProvider;
   private readonly context: IFronteggContext;
 
   public constructor(context: IFronteggContext) {
-    this.publicKey = '';
     this.context = context;
+    this.publicKeyProvider = new PublicKeyProvider((isRefresh) => this.fetchKeySet(isRefresh));
   }
 
   public async getPublicKey() {
-    if (!this.publicKey) {
-      Logger.info('going to retrieve public key');
-      await this.fetchPublicKey();
-      Logger.info('Retrieved public key');
-    }
+    const [publicKey] = await this.publicKeyProvider.get();
 
-    return this.publicKey;
+    return publicKey.pem;
   }
 
   public async validateToken(
@@ -49,7 +49,7 @@ export class IdentityClient {
     options?: IValidateTokenOptions,
     type: AuthHeaderType = AuthHeaderType.JWT,
   ): Promise<TEntity> {
-    const { token: formattedToken, publicKey } = await this.extractTokenCredentials(token, type);
+    const { token: formattedToken, publicKeys } = await this.extractTokenCredentials(token, type);
 
     const resolver = tokenResolvers.find((resolver) => resolver.shouldHandle(type)) as TokenResolver<TEntity>;
     if (!resolver) {
@@ -57,24 +57,76 @@ export class IdentityClient {
       throw new FailedToAuthenticateException();
     }
 
-    return await resolver.validateToken(formattedToken, publicKey, options);
+    return await this.validateWithKeyRefresh(formattedToken, publicKeys, (key) =>
+      resolver.validateToken(formattedToken, key, options),
+    );
   }
 
   public async validateIdentityOnToken(token: string, options?: IValidateTokenOptions)
       : Promise<IEntityWithRoles | IAccessToken> {
-    const { token: formattedToken, publicKey } = await this.extractTokenCredentials(token, AuthHeaderType.JWT);
+    const { token: formattedToken, publicKeys } = await this.extractTokenCredentials(token, AuthHeaderType.JWT);
 
+    return await this.validateWithKeyRefresh(formattedToken, publicKeys, (key) =>
+      this.validateWithAnyResolver(formattedToken, key, options),
+    );
+  }
+
+  private async validateWithAnyResolver(
+    token: string,
+    publicKey: string,
+    options?: IValidateTokenOptions,
+  ): Promise<IEntityWithRoles | IAccessToken> {
     for(let i = 0; i < tokenResolvers.length; i++){
       try{
-        const res =  await tokenResolvers[i].validateToken(formattedToken, publicKey, options);
+        const res =  await tokenResolvers[i].validateToken(token, publicKey, options);
         return res
       }catch(e){
-        if(i === tokenResolvers.length - 1){
+        if (e instanceof InvalidSignatureException || i === tokenResolvers.length - 1) {
           throw e;
         }
       }
     }
     throw new FailedToAuthenticateException();
+  }
+
+  private async validateWithKeyRefresh<T>(
+    token: string,
+    publicKeys: IPublicKey[],
+    validate: (key: string) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await this.validateWithAnyKey(token, publicKeys, validate);
+    } catch (e) {
+      if (!(e instanceof InvalidSignatureException)) {
+        throw e;
+      }
+
+      const refreshedKeys = await this.publicKeyProvider.refresh(publicKeys);
+      if (refreshedKeys === publicKeys) {
+        throw e;
+      }
+
+      return await this.validateWithAnyKey(token, refreshedKeys, validate);
+    }
+  }
+
+  private async validateWithAnyKey<T>(
+    token: string,
+    publicKeys: IPublicKey[],
+    validate: (key: string) => Promise<T>,
+  ): Promise<T> {
+    for (const { pem } of selectPublicKeys(publicKeys, token)) {
+      try {
+        return await validate(pem);
+      } catch (e) {
+        if (!(e instanceof InvalidSignatureException)) {
+          throw e;
+        }
+      }
+    }
+
+    Logger.error('Failed to verify jwt - no public key matches the signature');
+    throw new InvalidSignatureException();
   }
 
   private async extractTokenCredentials(token: string, type: AuthHeaderType): Promise<ExtractCredentialsResult> {
@@ -87,38 +139,41 @@ export class IdentityClient {
       }
     }
 
-    let publicKey: string;
+    let publicKeys: IPublicKey[];
     try {
-      publicKey = await this.getPublicKey();
+      publicKeys = await this.publicKeyProvider.get();
     } catch (e) {
-      Logger.error('failed to get public key - ', e);
+      Logger.error(`failed to get public keys - ${(e as Error).message}`);
       throw new FailedToAuthenticateException();
     }
 
-    return { publicKey, token };
+    return { publicKeys, token };
   }
 
-  private async fetchPublicKey() {
-    const authenticator = new FronteggAuthenticator();
+  private async fetchKeySet(isRefresh: boolean): Promise<IJsonWebKeySet> {
+    const authenticator = new FronteggAuthenticator({
+      numberOfTries: isRefresh ? 1 : undefined,
+      requestTimeoutMs: REQUEST_TIMEOUT_MS,
+    });
     Logger.info('going to authenticate');
     const { FRONTEGG_CLIENT_ID, FRONTEGG_API_KEY } = this.context;
-    await authenticator.init(
-      FRONTEGG_CLIENT_ID || process.env.FRONTEGG_CLIENT_ID || '',
-      FRONTEGG_API_KEY || process.env.FRONTEGG_API_KEY || '',
-    );
-    Logger.info('going to get identity service configuration');
-    const response = await axios.get(`${config.urls.identityService}/resources/configurations/v1`, {
-      headers: {
-        'x-access-token': authenticator.accessToken,
-      },
-    });
+    try {
+      await authenticator.init(
+        FRONTEGG_CLIENT_ID || process.env.FRONTEGG_CLIENT_ID || '',
+        FRONTEGG_API_KEY || process.env.FRONTEGG_API_KEY || '',
+      );
+      Logger.info('going to get identity service public keys');
+      const response = await axios.get(`${config.urls.identityService}${JWKS_PATH}`, {
+        headers: {
+          'x-access-token': authenticator.accessToken,
+        },
+        timeout: REQUEST_TIMEOUT_MS,
+      });
 
-    Logger.info('got identity service configuration');
-    // Get the public key
-    const { publicKey } = response.data;
-    // And save it as member of the class
-    Logger.info('going to extract public key from response');
-    this.publicKey = publicKey;
-    await authenticator.shutdown();
+      Logger.info('got identity service public keys');
+      return response.data;
+    } finally {
+      await authenticator.shutdown();
+    }
   }
 }

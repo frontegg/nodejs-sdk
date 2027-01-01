@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'crypto';
 import MockAdapter from 'axios-mock-adapter';
 import axios from 'axios';
 import { config } from '../../config';
@@ -68,6 +69,8 @@ const fakeTenantAccessTokenWithRoles: TEntityWithRoles<ITenantAccessToken> = {
 
 const fakeVendorToken = 'fake-vendor-token';
 
+const jwk = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ format: 'jwk' });
+
 jest.useFakeTimers();
 
 describe('Identity client', () => {
@@ -77,8 +80,8 @@ describe('Identity client', () => {
     axiosMock = new MockAdapter(axios);
     axiosMock.onPost(config.urls.authenticationService).reply(200, { token: fakeVendorToken, expiresIn: 100000 });
     axiosMock
-      .onGet(`${config.urls.identityService}/resources/configurations/v1`, {})
-      .reply(200, { publicKey: 'fake-public-key' });
+      .onGet(`${config.urls.identityService}/resources/configurations/v1/.well-known/jwks.json`, {})
+      .reply(200, { keys: [jwk] });
   });
 
   afterEach(() => {

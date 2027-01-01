@@ -1,3 +1,4 @@
+import { IPublicKey } from './public-keys';
 import { IValidateStepupTokenOptions } from './step-up';
 
 export enum AuthHeaderType {
@@ -106,6 +107,6 @@ export interface IEmptyAccessToken {
 }
 
 export interface ExtractCredentialsResult {
-  publicKey: string;
+  publicKeys: IPublicKey[];
   token: string;
 }
