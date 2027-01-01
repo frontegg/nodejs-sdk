@@ -1,25 +1,36 @@
 import { createPublicKey, JsonWebKey } from 'crypto';
 import { decode } from 'jsonwebtoken';
+import Logger from '../../components/logger';
 
 export interface IPublicKey {
   kid?: string;
   pem: string;
 }
 
+type JsonWebKeyWithId = JsonWebKey & { kid?: string; use?: string };
+
 export interface IJsonWebKeySet {
-  keys: (JsonWebKey & { kid?: string; use?: string })[];
+  keys: JsonWebKeyWithId[];
 }
 
+/** Malformed keys are skipped, so that they do not block the valid ones. */
 export const parseKeySet = (keySet: IJsonWebKeySet): IPublicKey[] => {
-  const signingKeys = keySet.keys.filter(({ kty, use }) => kty === 'RSA' && use !== 'enc');
-  if (!signingKeys.length) {
-    throw new Error('Public keys are missing from the response');
+  const publicKeys = keySet.keys.filter(({ kty, use }) => kty === 'RSA' && use !== 'enc').flatMap(parseKey);
+  if (!publicKeys.length) {
+    throw new Error('The response has no usable public keys');
   }
 
-  return signingKeys.map((key) => {
+  return publicKeys;
+};
+
+const parseKey = (key: JsonWebKeyWithId): IPublicKey[] => {
+  try {
     const publicKey = createPublicKey({ key, format: 'jwk' });
-    return { kid: key.kid, pem: publicKey.export({ type: 'spki', format: 'pem' }).toString() };
-  });
+    return [{ kid: key.kid, pem: publicKey.export({ type: 'spki', format: 'pem' }).toString() }];
+  } catch (e) {
+    Logger.warn(`skipping a malformed public key - ${(e as Error).message}`);
+    return [];
+  }
 };
 
 /** Returns every key when none has the key id of the token. */

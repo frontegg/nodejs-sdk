@@ -207,6 +207,13 @@ describe('Identity client public key refresh', () => {
     await expect(validate(createToken(oldKeyPair.privateKey))).resolves.toMatchObject({ sub: 'user-id' });
   });
 
+  it('should use the valid keys when another published key is malformed', async () => {
+    serveKeys({ kty: 'RSA', kid: 'vendor', use: 'sig' }, createJwk(oldKeyPair.publicKey));
+
+    await expect(validate(createToken(oldKeyPair.privateKey))).resolves.toMatchObject({ sub: 'user-id' });
+    await expect(client.getPublicKey()).resolves.toEqual(oldKeyPair.publicKey);
+  });
+
   it('should stop accepting a removed key within the keys lifetime', async () => {
     const oldToken = createToken(oldKeyPair.privateKey);
     serveKeys(createJwk(oldKeyPair.publicKey), createJwk(newKeyPair.publicKey));
