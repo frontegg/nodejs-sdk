@@ -87,9 +87,13 @@ export abstract class TokenResolver<T extends IEntity> {
     return new Promise((resolve, reject) => {
       verify(token, publicKey, { algorithms: ['RS256'] }, (err, decoded: any) => {
         const data: T = decoded;
+        if (err && this.isInvalidSignature(err)) {
+          reject(new InvalidSignatureException());
+          return;
+        }
         if (err) {
           Logger.error('Failed to verify jwt - ', err);
-          reject(this.isInvalidSignature(err) ? new InvalidSignatureException() : new FailedToAuthenticateException());
+          reject(new FailedToAuthenticateException());
           return;
         }
 
